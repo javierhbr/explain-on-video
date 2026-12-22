@@ -1,6 +1,6 @@
 # ExplainOnVideo
 
-A native macOS app for recording explainer videos. It records your screen or a single window, shows your camera in a floating bubble, and captures your microphone. It saves everything as a local `.mov` file.
+A native macOS app for recording explainer videos. It records your screen, a single window or a selected area, shows your camera in a floating bubble, and captures your microphone. It saves everything as a local `.mov` file.
 
 It is written in Swift with Apple's public frameworks: ScreenCaptureKit, AVFoundation, SwiftUI and AppKit. It has no third-party dependencies.
 
@@ -24,7 +24,7 @@ It is written in Swift with Apple's public frameworks: ScreenCaptureKit, AVFound
 
 ## Features
 
-- Record a **full screen** or a **single window**, cropped to the window's size.
+- Record a **full screen**, a **single window** (cropped to the window's size), or an **area** you drag on any connected display.
 - **Camera bubble** that floats over everything. You can move it, resize it and pick its shape: Bubble, Rounded square or Rectangle.
   - The border slowly cycles through colors while recording. It turns yellow while paused and stays static purple when idle. You can turn the animation off.
   - A small **recording timer** and a **microphone level meter** sit inside the bubble.
@@ -275,7 +275,7 @@ The **Help** menu has shortcuts to each privacy pane.
 
 ## Using the app
 
-1. **Choose what to record.** Pick **Full Screen** or **Window**, then the display or window. Click **Refresh** if a window is missing.
+1. **Choose what to record.** Pick **Full Screen**, **Window** or **Area**, then the display, the window, or click **Select Area…** and drag over any display; when you release the mouse you are back in the main panel. To change it, click **Adjust…** as often as you like: drag the edges or corners to resize it, drag inside to move it, then click **Use This Area** (or press **Enter**). **Cancel** or **Esc** keeps the previous area. Once the countdown starts the area is locked. Click **Refresh** if a window is missing.
 2. **Choose a resolution.** 1080p is selected the first time; the app remembers your choice. Each option shows its output size and an estimated file size per minute.
 3. **Set up the camera.** Pick the device and shape. Drag the bubble to move it, and drag the handle in its corner to resize it.
 4. **Set up the microphone.** Pick the device and check that the meter moves when you speak. Switch on **Also save audio as a separate file (.m4a)** if you want the audio on its own too.
@@ -285,7 +285,7 @@ The **Help** menu has shortcuts to each privacy pane.
 8. **Pause and resume** with the button, ⇧⌘P, or the button on the bubble.
 9. **Stop** with **Stop** or ⇧⌘S. The video is saved automatically.
 
-In window mode, the bubble moves inside the chosen window before recording starts, because the video is cropped to that window.
+In window and area modes, the bubble moves inside the chosen window or area before recording starts, because the video is cropped to it. In area mode a dashed frame (red while recording) marks the area; it is never part of the video.
 
 ### Keyboard shortcuts
 
@@ -295,7 +295,7 @@ In window mode, the bubble moves inside the chosen window before recording start
 | Pause / Resume | ⇧⌘P |
 | Stop and save | ⇧⌘S |
 | Cancel countdown | Esc |
-| Full screen / Window mode | ⌘1 / ⌘2 |
+| Full screen / Window / Area mode | ⌘1 / ⌘2 / ⌘3 |
 | Refresh displays and windows | ⌘R |
 | Microphone on/off | ⇧⌘M |
 | Camera on/off | ⇧⌘C |
@@ -355,7 +355,7 @@ Run `make` again afterwards so the normal build is back in place. Never distribu
 build/ExplainOnVideo.app/Contents/MacOS/ExplainOnVideo --autoprueba ~/Desktop/test.mov
 ```
 
-**Full app.** This runs the real interface through one full-screen and one window recording, with the bubble, teleprompter, pause and resume. It writes `pantalla.mov`, `ventana.mov` and a `resultado.txt` report into the folder you give it, then quits. It needs at least one titled window open, such as a Finder window:
+**Full app.** This runs the real interface through one full-screen and one window recording, with the bubble, teleprompter, pause and resume. It also records a small area on the main display (and on one with a different scale, if connected). It writes `pantalla.mov`, `ventana.mov`, `area-N.mov` with a frame of each as `area-N.png`, and a `resultado.txt` report into the folder you give it, then quits. It needs at least one titled window open, such as a Finder window:
 
 ```bash
 mkdir -p ~/Desktop/eov-test
@@ -384,6 +384,7 @@ ExplainOnVideo/
 └── Sources/ExplainOnVideo/
     ├── main.swift           app delegate, quit-during-recording alert, self-tests
     ├── AppMenu.swift        menu bar
+    ├── AreaSelector.swift   drag-to-select area overlay and area frame
     ├── ControlView.swift    main window (SwiftUI)
     ├── RecorderModel.swift  app state: sources, devices, recording, files
     ├── ScreenRecorder.swift ScreenCaptureKit capture and AVAssetWriter output

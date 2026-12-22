@@ -82,14 +82,22 @@ struct ControlView: View {
 
             HStack(spacing: 6) {
                 Group {
-                    if model.mode == .pantalla {
+                    switch model.mode {
+                    case .pantalla:
                         Picker("Display", selection: $model.selectedDisplay) {
                             ForEach(model.displays) { Text($0.name).tag(Optional($0.id)) }
                         }
-                    } else {
+                    case .ventana:
                         Picker("Window", selection: $model.selectedWindow) {
                             ForEach(model.windows) { Text($0.name).lineLimit(1).tag(Optional($0.id)) }
                         }
+                    case .area:
+                        Text(model.areaDescription ?? "No area selected")
+                            .foregroundStyle(model.selectedArea == nil ? .secondary : .primary)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button(model.selectedArea == nil ? "Select Area…" : "Adjust…") { model.selectArea() }
+                            .help("Draw the area on any display, then drag its edges to resize it or drag inside to move it. Enter confirms, Esc cancels. The area is locked once recording starts.")
                     }
                 }
                 .labelsHidden()
@@ -358,6 +366,8 @@ struct ControlView: View {
         case .ventana:
             let name = model.windows.first { $0.id == model.selectedWindow }?.name ?? "Window"
             return "\(name) · \(model.resolution.rawValue)"
+        case .area:
+            return "Area · \(model.areaDescription ?? "-") · \(model.resolution.rawValue)"
         }
     }
 
