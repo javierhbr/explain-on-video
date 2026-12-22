@@ -84,6 +84,8 @@ final class AppMenu: NSObject, NSMenuItemValidation {
         menu.addItem(.separator())
         add(menu, "Full Screen", #selector(modeScreen), "1")
         add(menu, "Window", #selector(modeWindow), "2")
+        add(menu, "Area", #selector(modeArea), "3")
+        add(menu, "Select Area…", #selector(selectArea), "")
         add(menu, "Refresh Displays and Windows", #selector(refresh), "r")
         menu.addItem(.separator())
         add(menu, "Record Microphone", #selector(toggleMicrophone), "m", [.command, .shift])
@@ -156,6 +158,11 @@ final class AppMenu: NSObject, NSMenuItemValidation {
     @objc private func cancelCountdown() { model.cancelCountdown() }
     @objc private func modeScreen() { model.mode = .pantalla }
     @objc private func modeWindow() { model.mode = .ventana }
+    @objc private func modeArea() {
+        model.mode = .area
+        if model.selectedArea == nil { model.selectArea() }
+    }
+    @objc private func selectArea() { model.selectArea() }
     @objc private func refresh() { Task { await model.refreshSources() } }
     @objc private func toggleSeparateAudio() { model.separateAudio.toggle() }
     @objc private func toggleMicrophone() { model.microphoneEnabled.toggle() }
@@ -205,6 +212,11 @@ final class AppMenu: NSObject, NSMenuItemValidation {
             return idle
         case #selector(modeWindow):
             item.state = model.mode == .ventana ? .on : .off
+            return idle
+        case #selector(modeArea):
+            item.state = model.mode == .area ? .on : .off
+            return idle
+        case #selector(selectArea):
             return idle
         case #selector(refresh):
             return idle

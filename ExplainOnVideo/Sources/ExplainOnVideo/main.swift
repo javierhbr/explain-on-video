@@ -2,6 +2,9 @@ import AppKit
 import AVFoundation
 import ScreenCaptureKit
 import SwiftUI
+#if SELFTEST
+import Vision
+#endif
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
@@ -371,6 +374,221 @@ func runUITest(model: RecorderModel, directory: URL) async {
     let expectedAudio = "Video saved, but the separate audio file failed: disk full. 3 video frames were dropped because the encoder fell behind."
     log.append("\(withAudio == expectedAudio ? "PASS" : "FAIL") F audio error + dropped: \(withAudio)")
     log.append("microphone: peak \(String(format: "%.1f", model.micPeakDB)) dB, current level \(String(format: "%.2f", model.micLevel)), listening=\(model.micHearing)")
+
+    // G. Area mode: a 640×360 pt area on the main display and on one with another scale.
+    // Checks the encoded size and saves a frame (area-N.png) to compare with the screen.
+    let sh = AreaSelector.displayRect(fromViewRect: CGRect(x: 10, y: 782, width: 300, height: 200), screenHeight: 982)
+    log.append("\(pf(sh == CGRect(x: 10, y: 0, width: 300, height: 200))) G0 view->display rect: \(sh)")
+    let box = CGRect(x: 0, y: 0, width: 1000, height: 800)
+    let base = CGRect(x: 100, y: 100, width: 400, height: 300)
+    let grown = AreaSelector.resized(base, handle: .topRight, to: CGPoint(x: 700, y: 600), in: box)
+    log.append("\(pf(grown == CGRect(x: 100, y: 100, width: 600, height: 500))) G0 resize corner: \(grown)")
+    let tiny = AreaSelector.resized(base, handle: .left, to: CGPoint(x: 900, y: 0), in: box)
+    log.append("\(pf(tiny == CGRect(x: 436, y: 100, width: 64, height: 300))) G0 resize keeps minimum side: \(tiny)")
+    let edge = AreaSelector.resized(base, handle: .bottom, to: CGPoint(x: 0, y: -50), in: box)
+    log.append("\(pf(edge == CGRect(x: 100, y: 0, width: 400, height: 400))) G0 resize stays on screen: \(edge)")
+    // Button row (300×40) always fully on a 1000×800 screen, 8 pt from the edges.
+    let row = CGSize(width: 300, height: 40)
+    let rowBelow = AreaSelector.buttonRowOrigin(area: CGRect(x: 100, y: 300, width: 400, height: 300), row: row, in: box)
+    log.append("\(pf(rowBelow == CGPoint(x: 150, y: 246))) G0 buttons below the area: \(rowBelow)")
+    let rowAbove = AreaSelector.buttonRowOrigin(area: CGRect(x: 0, y: 0, width: 400, height: 300), row: row, in: box)
+    log.append("\(pf(rowAbove == CGPoint(x: 50, y: 314))) G0 area on the bottom edge, buttons above: \(rowAbove)")
+    let rowInside = AreaSelector.buttonRowOrigin(area: box, row: row, in: box)
+    log.append("\(pf(rowInside == CGPoint(x: 350, y: 14))) G0 full-screen area, buttons inside: \(rowInside)")
+    let rowCorner = AreaSelector.buttonRowOrigin(area: CGRect(x: 900, y: 0, width: 100, height: 800), row: row, in: box)
+    log.append("\(pf(rowCorner == CGPoint(x: 692, y: 14))) G0 narrow full-height area at the right edge: \(rowCorner)")
+    let slid = AreaSelector.moved(base, by: CGSize(width: 900, height: -150), in: box)
+    log.append("\(pf(slid == CGRect(x: 600, y: 0, width: 400, height: 300))) G0 move stays on screen: \(slid)")
+    let savedMode = model.mode
+    let savedArea = model.selectedArea
+    model.teleprompterVisible = false
+    model.resolution = .native
+    var areaScreens = Array(NSScreen.screens.prefix(1))
+    if let other = NSScreen.screens.dropFirst().first(where: { $0.backingScaleFactor != NSScreen.screens[0].backingScaleFactor }) {
+        areaScreens.append(other)
+    }
+    for (index, screen) in areaScreens.enumerated() {
+        guard let displayID = screen.displayID else { continue }
+        model.selectedArea = CaptureArea(displayID: displayID, rect: CGRect(x: 100, y: 100, width: 640, height: 360))
+        model.mode = .area
+        await model.refreshSources()
+        let expected = model.currentSourcePixelSize().map { model.resolution.outputSize(for: $0) } ?? .zero
+        model.recordingName = "Area Test \(index)"
+        model.startWithCountdown()
+        var waitedG = 0.0
+        while model.phase != .grabando, waitedG < 12 { await wait(0.2); waitedG += 0.2 }
+        guard model.phase == .grabando else {
+            log.append("FAIL G\(index + 1) area: did not start recording. Message: \(model.message ?? "-")")
+            continue
+        }
+        // The area is locked while recording: asking to adjust it must do nothing.
+        let areaBefore = model.selectedArea
+        model.selectArea()
+        await wait(0.3)
+        let overlayShown = NSApp.windows.contains { $0.isVisible && $0.level == .screenSaver }
+        log.append("\(pf(!overlayShown && model.selectedArea == areaBefore)) G\(index + 1) area locked while recording: overlayShown=\(overlayShown)")
+        await wait(2.7)
+        await model.stop()
+        if let audio = model.lastSavedAudioURL { try? FileManager.default.removeItem(at: audio) }
+        guard let url = model.lastSavedURL else {
+            log.append("FAIL G\(index + 1) area: no file. Message: \(model.message ?? "-")")
+            continue
+        }
+        let dest = directory.appendingPathComponent("area-\(index + 1).mov")
+        try? FileManager.default.removeItem(at: dest)
+        try? FileManager.default.moveItem(at: url, to: dest)
+        let asset = AVURLAsset(url: dest)
+        let natural = (try? await asset.loadTracks(withMediaType: .video).first?.load(.naturalSize)) ?? .zero
+        log.append("\(pf(natural == expected)) G\(index + 1) area on display \(displayID) scale \(screen.backingScaleFactor): naturalSize=\(natural) expected=\(expected)")
+        let generator = AVAssetImageGenerator(asset: asset)
+        if let frame = try? await generator.image(at: CMTime(seconds: 1, preferredTimescale: 600)).image,
+           let png = NSBitmapImageRep(cgImage: frame).representation(using: .png, properties: [:]) {
+            try? png.write(to: directory.appendingPathComponent("area-\(index + 1).png"))
+        }
+    }
+
+    // H. The selector, driven with synthetic events through NSApp.sendEvent (real dispatch,
+    // including menu key equivalents): resize from an edge, move, and Esc to cancel.
+    if let main = NSScreen.screens.first, let mainID = main.displayID {
+        func overlay() -> NSWindow? {
+            NSApp.windows.first { $0.isVisible && $0.level == .screenSaver && $0.frame == main.frame }
+        }
+        func mouse(_ type: NSEvent.EventType, _ point: CGPoint, in window: NSWindow) {
+            if let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                              timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: window.windowNumber, context: nil,
+                                              eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
+                NSApp.sendEvent(event)
+            }
+        }
+        func key(_ code: UInt16, _ characters: String, in window: NSWindow) {
+            if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                            timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: window.windowNumber, context: nil,
+                                            characters: characters, charactersIgnoringModifiers: characters,
+                                            isARepeat: false, keyCode: code) {
+                NSApp.sendEvent(event)
+            }
+        }
+        /// Opens the selector on `start`, drags from `from` to `to` (view coordinates), then presses `code`.
+        func adjust(start: CGRect, from: (CGRect) -> CGPoint, by delta: CGSize, key code: UInt16, _ characters: String) async -> (CaptureArea?, Bool) {
+            model.selectedArea = CaptureArea(displayID: mainID, rect: start)
+            model.selectArea()
+            await wait(0.4)
+            guard let window = overlay() else { return (model.selectedArea, false) }
+            let view = AreaSelector.displayRect(fromViewRect: start, screenHeight: main.frame.height)
+            let p = from(view)
+            mouse(.leftMouseDown, p, in: window)
+            for step in 1...4 {
+                let f = CGFloat(step) / 4
+                mouse(.leftMouseDragged, CGPoint(x: p.x + delta.width * f, y: p.y + delta.height * f), in: window)
+            }
+            mouse(.leftMouseUp, CGPoint(x: p.x + delta.width, y: p.y + delta.height), in: window)
+            await wait(0.2)
+            key(code, characters, in: window)
+            await wait(0.4)
+            return (model.selectedArea, true)
+        }
+        // H0. Draw a new area from nothing, the way a person does: it starts at 0×0 and grows,
+        // with display cycles in between (cursor rects are rebuilt for every intermediate size).
+        model.selectedArea = nil
+        model.selectArea()
+        await wait(0.4)
+        if let window = overlay() {
+            let origin = CGPoint(x: 200, y: 200)
+            mouse(.leftMouseDown, origin, in: window)
+            for step in 1...10 {
+                let f = CGFloat(step * step) / 100
+                mouse(.leftMouseDragged, CGPoint(x: origin.x + 400 * f, y: origin.y + 300 * f), in: window)
+                await wait(0.05)
+            }
+            mouse(.leftMouseUp, CGPoint(x: origin.x + 400, y: origin.y + 300), in: window)
+            await wait(0.4)
+        }
+        // Releasing the mouse selects the area and goes straight back to the control panel.
+        let drawnExpected = CGRect(x: 200, y: main.frame.height - 500, width: 400, height: 300)
+        let closedAfterDraw = overlay() == nil
+        log.append("\(pf(model.selectedArea?.rect == drawnExpected && closedAfterDraw)) H0 draw new area from 0×0 and release: area=\(String(describing: model.selectedArea?.rect)) expected=\(drawnExpected) layerClosed=\(closedAfterDraw)")
+
+        let start = CGRect(x: 100, y: 100, width: 640, height: 360)
+        let (resized, opened1) = await adjust(start: start, from: { CGPoint(x: $0.maxX, y: $0.midY) },
+                                              by: CGSize(width: 100, height: 0), key: 36, "\r")
+        log.append("\(pf(opened1 && resized?.rect == CGRect(x: 100, y: 100, width: 740, height: 360))) H1 drag right edge +100 then Enter: opened=\(opened1) area=\(String(describing: resized?.rect))")
+        let (moved, opened2) = await adjust(start: start, from: { CGPoint(x: $0.midX, y: $0.midY) },
+                                            by: CGSize(width: 50, height: -30), key: 36, "\r")
+        log.append("\(pf(opened2 && moved?.rect == CGRect(x: 150, y: 130, width: 640, height: 360))) H2 drag inside (+50, -30) then Enter: opened=\(opened2) area=\(String(describing: moved?.rect))")
+        let (kept, opened3) = await adjust(start: start, from: { CGPoint(x: $0.maxX, y: $0.midY) },
+                                           by: CGSize(width: 100, height: 0), key: 53, "\u{1b}")
+        let stillOpen = overlay() != nil
+        log.append("\(pf(opened3 && kept?.rect == start && !stillOpen && model.phase == .listo)) H3 drag edge then Esc: area=\(String(describing: kept?.rect)) overlayOpen=\(stillOpen) phase=\(model.phase)")
+    }
+
+    // I. The teleprompter opened in the middle of a full-screen recording must not be in the
+    // video (the app's windows are excluded as a whole, not only those visible at the start).
+    // OCR looks for its text in a frame; as a control, the same OCR must read it in the panel.
+    func recognizedText(_ image: CGImage) -> String {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+    }
+    model.teleprompterVisible = true
+    await wait(0.6)
+    let prompter = NSApp.windows.first { $0 is TeleprompterPanel && $0.isVisible }
+    let prompterDisplay = prompter?.screen?.displayID
+    let panelShot = directory.appendingPathComponent("teleprompter-panel.png")
+    await snapshotPanel(prompter, to: panelShot)
+    let panelText = NSImage(contentsOf: panelShot)?.cgImage(forProposedRect: nil, context: nil, hints: nil).map(recognizedText) ?? ""
+    let controlOK = panelText.uppercased().contains("TELEPROMPTER")
+    log.append("\(pf(controlOK)) I0 OCR control reads the teleprompter panel: \(controlOK)")
+    model.teleprompterVisible = false
+    await wait(0.6)
+    if let prompterDisplay {
+        model.mode = .pantalla
+        model.selectedDisplay = prompterDisplay
+        model.resolution = .p1080
+        model.recordingName = "Teleprompter Mid Recording"
+        model.startWithCountdown()
+        var waitedI = 0.0
+        while model.phase != .grabando, waitedI < 12 { await wait(0.2); waitedI += 0.2 }
+        if model.phase == .grabando {
+            await wait(1)
+            model.teleprompterVisible = true   // opened after the capture started
+            await wait(2.5)
+            await model.stop()
+            if let audio = model.lastSavedAudioURL { try? FileManager.default.removeItem(at: audio) }
+            if let url = model.lastSavedURL {
+                let dest = directory.appendingPathComponent("teleprompter-mid.mov")
+                try? FileManager.default.removeItem(at: dest)
+                try? FileManager.default.moveItem(at: url, to: dest)
+                let asset = AVURLAsset(url: dest)
+                let duration = (try? await asset.load(.duration))?.seconds ?? 0
+                let generator = AVAssetImageGenerator(asset: asset)
+                generator.requestedTimeToleranceBefore = .zero
+                generator.requestedTimeToleranceAfter = .zero
+                let at = CMTime(seconds: max(0, duration - 0.5), preferredTimescale: 600)
+                if let frame = try? await generator.image(at: at).image {
+                    if let png = NSBitmapImageRep(cgImage: frame).representation(using: .png, properties: [:]) {
+                        try? png.write(to: directory.appendingPathComponent("teleprompter-mid.png"))
+                    }
+                    let leaked = recognizedText(frame).uppercased().contains("TELEPROMPTER")
+                    log.append("\(pf(controlOK && !leaked)) I1 teleprompter opened mid-recording is not in the video: leaked=\(leaked) frameAt=\(String(format: "%.1f", at.seconds))s")
+                } else {
+                    log.append("FAIL I1 could not read a frame from teleprompter-mid.mov")
+                }
+            } else {
+                log.append("FAIL I1 no file. Message: \(model.message ?? "-")")
+            }
+        } else {
+            log.append("FAIL I1 did not start recording. Message: \(model.message ?? "-")")
+        }
+        model.teleprompterVisible = false
+    } else {
+        log.append("FAIL I1 teleprompter panel not found")
+    }
+
+    model.mode = savedMode
+    model.selectedArea = savedArea
     model.teleprompterVisible = false
     await wait(0.6)
     await snapshotPanel(model.controlWindow, to: directory.appendingPathComponent("panel-after.png"))

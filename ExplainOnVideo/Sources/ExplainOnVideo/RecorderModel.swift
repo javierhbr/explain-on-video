@@ -5,6 +5,7 @@ import ScreenCaptureKit
 enum CaptureMode: String, CaseIterable, Identifiable {
     case pantalla = "Full Screen"
     case ventana = "Window"
+    case area = "Area"
     var id: Self { self }
 }
 
@@ -57,11 +58,13 @@ final class RecordingClock: ObservableObject {
 
 @MainActor
 final class RecorderModel: ObservableObject {
-    @Published var mode: CaptureMode = .pantalla { didSet { invalidateLabels() } }
+    @Published var mode: CaptureMode = .pantalla { didSet { invalidateLabels(); updateAreaFrame() } }
     @Published var displays: [SourceOption] = [] { didSet { invalidateLabels() } }
     @Published var windows: [SourceOption] = [] { didSet { invalidateLabels() } }
     @Published var selectedDisplay: UInt32? { didSet { invalidateLabels() } }
     @Published var selectedWindow: UInt32? { didSet { invalidateLabels() } }
+    /// Part of a display to record in `.area` mode (nil until the user selects one).
+    @Published var selectedArea: CaptureArea? { didSet { invalidateLabels(); updateAreaFrame() } }
 
     @Published var cameras: [DeviceOption] = []
     @Published var microphones: [DeviceOption] = []
@@ -112,6 +115,7 @@ final class RecorderModel: ObservableObject {
             }
             // La cámara y el micrófono nunca se detienen durante cuenta atrás o grabación.
             if (oldValue == .listo) != (phase == .listo) { updateCaptureActivity() }
+            updateAreaFrame()
         }
     }
     /// Tiempo exacto; la burbuja lo recibe directamente y el panel a través de `clock`.
@@ -161,6 +165,8 @@ final class RecorderModel: ObservableObject {
         return panel
     }()
     private let countdown = CountdownOverlay()
+    private let areaSelector = AreaSelector()
+    private lazy var areaFrame = AreaFramePanel()
     private var recorder: ScreenRecorder?
     private var countdownTask: Task<Void, Never>?
     private var ticker: Timer?
@@ -243,6 +249,16 @@ final class RecorderModel: ObservableObject {
             }
             if selectedWindow == nil || !windows.contains(where: { $0.id == selectedWindow }) {
                 selectedWindow = windows.first?.id
+            }
+            if let area = selectedArea {
+                // Drop the area if its display is gone or no longer fits it (resolution change).
+                let display = content.displays.first { $0.displayID == area.displayID }
+                let fitted = display.map { area.rect.intersection(CGRect(origin: .zero, size: $0.frame.size)) }
+                if let fitted, fitted.width >= AreaSelector.minimumSide, fitted.height >= AreaSelector.minimumSide {
+                    if fitted != area.rect { selectedArea = CaptureArea(displayID: area.displayID, rect: fitted) }
+                } else {
+                    selectedArea = nil
+                }
             }
         } catch {
             displays = []
@@ -401,15 +417,61 @@ final class RecorderModel: ObservableObject {
         bubble.setFrame(frame, display: true)
     }
 
+    // MARK: - Area
+
+    /// Covers every display so the user can draw the part to record, or resize and move the
+    /// current one. Only before recording: from the countdown on, the area is locked.
+    /// Switches to `.area` on success.
+    func selectArea() {
+        guard phase == .listo, !areaSelector.isActive else { return }
+        areaFrame.orderOut(nil)
+        areaSelector.begin(initial: selectedArea) { [weak self] area in
+            guard let self else { return }
+            if let area {
+                self.selectedArea = area
+                self.mode = .area
+            }
+            self.updateAreaFrame()
+            self.controlWindow?.makeKeyAndOrderFront(nil)
+            Task { await self.refreshSources() }
+        }
+    }
+
+    /// e.g. "1280×720 on Display 2", or nil when no area is selected.
+    var areaDescription: String? {
+        guard let area = selectedArea else { return nil }
+        let index = displays.firstIndex { $0.id == area.displayID }
+        let display = index.map { "Display \($0 + 1)" } ?? "a disconnected display"
+        return "\(Int(area.rect.width))×\(Int(area.rect.height)) on \(display)"
+    }
+
+    /// The dashed frame (red while recording) shows the selected area in `.area` mode.
+    private func updateAreaFrame() {
+        guard mode == .area, let area = selectedArea, !areaSelector.isActive else {
+            areaFrame.orderOut(nil)
+            return
+        }
+        areaFrame.show(area, recording: phase == .grabando || phase == .enPausa)
+    }
+
     // MARK: - Grabación
 
     func startWithCountdown() {
-        guard phase == .listo else { return }
+        // Not while the area is being adjusted: the area is fixed once the countdown starts.
+        guard phase == .listo, !areaSelector.isActive else { return }
+        if mode == .area, selectedArea == nil {
+            selectArea()
+            return
+        }
         if recordingName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             guard let name = askForRecordingName() else { return }
             recordingName = name
         }
         message = nil
+        if mode == .area, cameraEnabled, let area = selectedArea,
+           let display = scContent?.displays.first(where: { $0.displayID == area.displayID }) {
+            placeBubble(inside: area.rect.offsetBy(dx: display.frame.minX, dy: display.frame.minY))
+        }
         if mode == .ventana, cameraEnabled, let target = scContent?.windows.first(where: { $0.windowID == selectedWindow }) {
             placeBubble(inside: target.frame)
         }
@@ -469,13 +531,24 @@ final class RecorderModel: ObservableObject {
 
     private func makeOptions(content: SCShareableContent) throws -> ScreenRecorder.Options {
         // Ventanas propias que nunca deben salir en el vídeo.
-        let hidden: [NSWindow?] = [controlWindow, teleprompterVisible ? teleprompterPanel : nil]
+        let hidden: [NSWindow?] = [controlWindow, teleprompterVisible ? teleprompterPanel : nil,
+                                   mode == .area ? areaFrame : nil]
         let ownWindows = hidden.compactMap { $0 }.compactMap { window in
             content.windows.first { $0.windowID == CGWindowID(window.windowNumber) }
         }
         let bubbleWindow = cameraEnabled
             ? content.windows.first { $0.windowID == CGWindowID(bubble.windowNumber) }
             : nil
+
+        // Every window of this app stays out of the video, including ones opened after the
+        // capture starts (the teleprompter, for example), except the camera bubble. The list of
+        // visible windows above is only a fallback if the app is missing from `content`.
+        let ownApp = content.applications.first { $0.processID == ProcessInfo.processInfo.processIdentifier }
+        func displayFilter(_ display: SCDisplay) -> SCContentFilter {
+            guard let ownApp else { return SCContentFilter(display: display, excludingWindows: ownWindows) }
+            return SCContentFilter(display: display, excludingApplications: [ownApp],
+                                   exceptingWindows: [bubbleWindow].compactMap { $0 })
+        }
 
         let filter: SCContentFilter
         var sourceRect: CGRect?
@@ -486,7 +559,7 @@ final class RecorderModel: ObservableObject {
             guard let display = content.displays.first(where: { $0.displayID == selectedDisplay }) ?? content.displays.first else {
                 throw NSError(domain: "ExplainOnVideo", code: 1, userInfo: [NSLocalizedDescriptionKey: "No display is available."])
             }
-            filter = SCContentFilter(display: display, excludingWindows: ownWindows)
+            filter = displayFilter(display)
             pointSize = display.frame.size
         case .ventana:
             guard let window = content.windows.first(where: { $0.windowID == selectedWindow }) else {
@@ -500,6 +573,19 @@ final class RecorderModel: ObservableObject {
             filter = SCContentFilter(display: display, including: [window] + [bubbleWindow].compactMap { $0 })
             let rect = window.frame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
                 .intersection(CGRect(origin: .zero, size: display.frame.size))
+            sourceRect = rect
+            pointSize = rect.size
+        case .area:
+            guard let area = selectedArea,
+                  let display = content.displays.first(where: { $0.displayID == area.displayID }) else {
+                throw NSError(domain: "ExplainOnVideo", code: 4, userInfo: [NSLocalizedDescriptionKey: "Select an area to record first."])
+            }
+            // Whole display minus our own windows (the bubble stays), cropped to the area.
+            filter = displayFilter(display)
+            let rect = area.rect.intersection(CGRect(origin: .zero, size: display.frame.size))
+            guard !rect.isNull, rect.width >= 2, rect.height >= 2 else {
+                throw NSError(domain: "ExplainOnVideo", code: 5, userInfo: [NSLocalizedDescriptionKey: "The selected area is outside its display. Select it again."])
+            }
             sourceRect = rect
             pointSize = rect.size
         }
@@ -537,6 +623,10 @@ final class RecorderModel: ObservableObject {
             let displayID = content.displays.first(where: { $0.frame.contains(center) })?.displayID
             let scale = displayID.map(backingScale(for:)) ?? 2
             return CGSize(width: window.frame.width * scale, height: window.frame.height * scale)
+        case .area:
+            guard let area = selectedArea else { return nil }
+            let scale = backingScale(for: area.displayID)
+            return CGSize(width: area.rect.width * scale, height: area.rect.height * scale)
         }
     }
 
@@ -829,6 +919,8 @@ final class RecorderModel: ObservableObject {
         if mode == .ventana, let window = scContent?.windows.first(where: { $0.windowID == selectedWindow }) {
             let center = CGPoint(x: window.frame.midX, y: window.frame.midY)
             displayID = scContent?.displays.first(where: { $0.frame.contains(center) })?.displayID
+        } else if mode == .area, let area = selectedArea {
+            displayID = area.displayID
         } else {
             displayID = selectedDisplay
         }
