@@ -2,6 +2,9 @@ import AppKit
 import AVFoundation
 import ScreenCaptureKit
 import SwiftUI
+#if SELFTEST
+import Vision
+#endif
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
@@ -518,6 +521,70 @@ func runUITest(model: RecorderModel, directory: URL) async {
                                            by: CGSize(width: 100, height: 0), key: 53, "\u{1b}")
         let stillOpen = overlay() != nil
         log.append("\(pf(opened3 && kept?.rect == start && !stillOpen && model.phase == .listo)) H3 drag edge then Esc: area=\(String(describing: kept?.rect)) overlayOpen=\(stillOpen) phase=\(model.phase)")
+    }
+
+    // I. The teleprompter opened in the middle of a full-screen recording must not be in the
+    // video (the app's windows are excluded as a whole, not only those visible at the start).
+    // OCR looks for its text in a frame; as a control, the same OCR must read it in the panel.
+    func recognizedText(_ image: CGImage) -> String {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+    }
+    model.teleprompterVisible = true
+    await wait(0.6)
+    let prompter = NSApp.windows.first { $0 is TeleprompterPanel && $0.isVisible }
+    let prompterDisplay = prompter?.screen?.displayID
+    let panelShot = directory.appendingPathComponent("teleprompter-panel.png")
+    await snapshotPanel(prompter, to: panelShot)
+    let panelText = NSImage(contentsOf: panelShot)?.cgImage(forProposedRect: nil, context: nil, hints: nil).map(recognizedText) ?? ""
+    let controlOK = panelText.uppercased().contains("TELEPROMPTER")
+    log.append("\(pf(controlOK)) I0 OCR control reads the teleprompter panel: \(controlOK)")
+    model.teleprompterVisible = false
+    await wait(0.6)
+    if let prompterDisplay {
+        model.mode = .pantalla
+        model.selectedDisplay = prompterDisplay
+        model.resolution = .p1080
+        model.recordingName = "Teleprompter Mid Recording"
+        model.startWithCountdown()
+        var waitedI = 0.0
+        while model.phase != .grabando, waitedI < 12 { await wait(0.2); waitedI += 0.2 }
+        if model.phase == .grabando {
+            await wait(1)
+            model.teleprompterVisible = true   // opened after the capture started
+            await wait(2.5)
+            await model.stop()
+            if let audio = model.lastSavedAudioURL { try? FileManager.default.removeItem(at: audio) }
+            if let url = model.lastSavedURL {
+                let dest = directory.appendingPathComponent("teleprompter-mid.mov")
+                try? FileManager.default.removeItem(at: dest)
+                try? FileManager.default.moveItem(at: url, to: dest)
+                let asset = AVURLAsset(url: dest)
+                let duration = (try? await asset.load(.duration))?.seconds ?? 0
+                let generator = AVAssetImageGenerator(asset: asset)
+                generator.requestedTimeToleranceBefore = .zero
+                generator.requestedTimeToleranceAfter = .zero
+                let at = CMTime(seconds: max(0, duration - 0.5), preferredTimescale: 600)
+                if let frame = try? await generator.image(at: at).image {
+                    if let png = NSBitmapImageRep(cgImage: frame).representation(using: .png, properties: [:]) {
+                        try? png.write(to: directory.appendingPathComponent("teleprompter-mid.png"))
+                    }
+                    let leaked = recognizedText(frame).uppercased().contains("TELEPROMPTER")
+                    log.append("\(pf(controlOK && !leaked)) I1 teleprompter opened mid-recording is not in the video: leaked=\(leaked) frameAt=\(String(format: "%.1f", at.seconds))s")
+                } else {
+                    log.append("FAIL I1 could not read a frame from teleprompter-mid.mov")
+                }
+            } else {
+                log.append("FAIL I1 no file. Message: \(model.message ?? "-")")
+            }
+        } else {
+            log.append("FAIL I1 did not start recording. Message: \(model.message ?? "-")")
+        }
+        model.teleprompterVisible = false
+    } else {
+        log.append("FAIL I1 teleprompter panel not found")
     }
 
     model.mode = savedMode

@@ -540,6 +540,16 @@ final class RecorderModel: ObservableObject {
             ? content.windows.first { $0.windowID == CGWindowID(bubble.windowNumber) }
             : nil
 
+        // Every window of this app stays out of the video, including ones opened after the
+        // capture starts (the teleprompter, for example), except the camera bubble. The list of
+        // visible windows above is only a fallback if the app is missing from `content`.
+        let ownApp = content.applications.first { $0.processID == ProcessInfo.processInfo.processIdentifier }
+        func displayFilter(_ display: SCDisplay) -> SCContentFilter {
+            guard let ownApp else { return SCContentFilter(display: display, excludingWindows: ownWindows) }
+            return SCContentFilter(display: display, excludingApplications: [ownApp],
+                                   exceptingWindows: [bubbleWindow].compactMap { $0 })
+        }
+
         let filter: SCContentFilter
         var sourceRect: CGRect?
         var pointSize: CGSize
@@ -549,7 +559,7 @@ final class RecorderModel: ObservableObject {
             guard let display = content.displays.first(where: { $0.displayID == selectedDisplay }) ?? content.displays.first else {
                 throw NSError(domain: "ExplainOnVideo", code: 1, userInfo: [NSLocalizedDescriptionKey: "No display is available."])
             }
-            filter = SCContentFilter(display: display, excludingWindows: ownWindows)
+            filter = displayFilter(display)
             pointSize = display.frame.size
         case .ventana:
             guard let window = content.windows.first(where: { $0.windowID == selectedWindow }) else {
@@ -571,7 +581,7 @@ final class RecorderModel: ObservableObject {
                 throw NSError(domain: "ExplainOnVideo", code: 4, userInfo: [NSLocalizedDescriptionKey: "Select an area to record first."])
             }
             // Whole display minus our own windows (the bubble stays), cropped to the area.
-            filter = SCContentFilter(display: display, excludingWindows: ownWindows)
+            filter = displayFilter(display)
             let rect = area.rect.intersection(CGRect(origin: .zero, size: display.frame.size))
             guard !rect.isNull, rect.width >= 2, rect.height >= 2 else {
                 throw NSError(domain: "ExplainOnVideo", code: 5, userInfo: [NSLocalizedDescriptionKey: "The selected area is outside its display. Select it again."])

@@ -355,7 +355,7 @@ Run `make` again afterwards so the normal build is back in place. Never distribu
 build/ExplainOnVideo.app/Contents/MacOS/ExplainOnVideo --autoprueba ~/Desktop/test.mov
 ```
 
-**Full app.** This runs the real interface through one full-screen and one window recording, with the bubble, teleprompter, pause and resume. It also records a small area on the main display (and on one with a different scale, if connected). It writes `pantalla.mov`, `ventana.mov`, `area-N.mov` with a frame of each as `area-N.png`, and a `resultado.txt` report into the folder you give it, then quits. It needs at least one titled window open, such as a Finder window:
+**Full app.** This runs the real interface through one full-screen and one window recording, with the bubble, teleprompter, pause and resume. It also records a small area on the main display (and on one with a different scale, if connected). It writes `pantalla.mov`, `ventana.mov`, `area-N.mov` with a frame of each as `area-N.png`, `teleprompter-mid.mov` (the teleprompter opened mid-recording, checked with OCR to be absent from the video), and a `resultado.txt` report into the folder you give it, then quits. It needs at least one titled window open, such as a Finder window:
 
 ```bash
 mkdir -p ~/Desktop/eov-test
